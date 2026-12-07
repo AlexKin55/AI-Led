@@ -89,13 +89,9 @@ type GPT struct {
 }
 
 type ART struct {
-	Endpoint          string   `json:"endpoint"`
-	Model             string   `json:"model"`
-	OperationEndpoint string   `json:"operation_endpoint"`
-	AspectWidth       int      `json:"aspect_width"`
-	AspectHeight      int      `json:"aspect_height"`
-	PollInterval      Duration `json:"poll_interval"`
-	Timeout           Duration `json:"timeout"`
+	Endpoint string `json:"endpoint"`
+	Model    string `json:"model"`
+	Size     string `json:"size"`
 }
 
 // GPTModelURI substitutes {folder_id} in the configured model URI.
@@ -134,6 +130,7 @@ type Icon struct {
 }
 
 type Text struct {
+	Mode                string  `json:"mode"`
 	SublineColor        string  `json:"subline_color"`
 	MinPaneWidth        int     `json:"min_pane_width"`
 	PaddingRatio        float64 `json:"padding_ratio"`
@@ -199,23 +196,149 @@ type Video struct {
 }
 
 type Prompts struct {
-	System       string `json:"system"`
-	UserTemplate string `json:"user_template"`
-	ArtPrefix    string `json:"art_prefix"`
-	ArtTemplate  string `json:"art_template"`
+	System          string `json:"system"`
+	UserTemplate    string `json:"user_template"`
+	ArtPrefix       string `json:"art_prefix"`
+	ArtTemplate     string `json:"art_template"`
+	ArtTextTemplate string `json:"art_text_template"`
 }
 
-// ArtRequest renders the final YandexART prompt. The template supports three
-// placeholders: {art_prefix} is the fixed picture theme (for example, a cafe
-// signboard), {text} is the client's brief from text.txt, and {art_prompt} is
-// the scene produced by YandexGPT.
-func (p Prompts) ArtRequest(artPrompt, text string) string {
+// TextModeFont draws the headline and subline with the built-in font.
+const TextModeFont = "font"
+
+// TextModeArt asks Alice AI ART to draw the whole banner, including its text.
+const TextModeArt = "art"
+
+// PromptVars are the runtime values substituted into prompt templates. They
+// describe both the client's text and the LED screen geometry, because the
+// screen may be horizontal, vertical or have an arbitrary aspect ratio.
+type PromptVars struct {
+	Text        string
+	ArtPrompt   string
+	Headline    string
+	Subline     string
+	SublineHint string
+	Width       int
+	Height      int
+	Aspect      string
+	Orientation string
+	Screen      string
+}
+
+// NewPromptVars derives prompt values from the physical panel size. The aspect
+// ratio is reduced, so 256x128 becomes 2:1 and 128x256 becomes 1:2.
+func NewPromptVars(width, height int) PromptVars {
+	v := PromptVars{Width: width, Height: height}
+	if width <= 0 || height <= 0 {
+		v.Aspect = "неизвестно"
+		v.Orientation = "неизвестная"
+		v.Screen = fmt.Sprintf("%d×%d px", width, height)
+		return v
+	}
+
+	divisor := gcd(width, height)
+	v.Aspect = fmt.Sprintf("%d:%d", width/divisor, height/divisor)
+	switch {
+	case width > height:
+		v.Orientation = "горизонтальный"
+	case width < height:
+		v.Orientation = "вертикальный"
+	default:
+		v.Orientation = "квадратный"
+	}
+	v.Screen = fmt.Sprintf("%d×%d px, соотношение сторон %s, %s экран", width, height, v.Aspect, v.Orientation)
+	return v
+}
+
+// SystemPrompt renders the YandexGPT system prompt.
+func (p Prompts) SystemPrompt(v PromptVars) string {
+	return v.render(p, p.System)
+}
+
+// UserPrompt renders the YandexGPT user prompt for the client's text.
+func (p Prompts) UserPrompt(text string, v PromptVars) string {
+	v.Text = text
+	return v.render(p, p.UserTemplate)
+}
+
+// ArtRequest renders the final Alice AI ART prompt. Besides the screen
+// geometry it supports {art_prefix} (the fixed picture theme, for example a
+// cafe signboard), {art_prompt} (the scene produced by YandexGPT) and {text}
+// (the client's brief).
+func (p Prompts) ArtRequest(artPrompt, text string, v PromptVars) string {
+	v.ArtPrompt = artPrompt
+	v.Text = text
+	return v.render(p, p.ArtTemplate)
+}
+
+// ArtTextRequest renders the prompt for the mode where Alice AI ART draws the
+// whole banner including the exact headline and subline.
+func (p Prompts) ArtTextRequest(artPrompt, text, headline, subline string, v PromptVars) string {
+	v.ArtPrompt = artPrompt
+	v.Text = text
+	v.Headline = strings.TrimSpace(headline)
+	v.Subline = strings.TrimSpace(subline)
+	if v.Subline == "" {
+		v.SublineHint = "Подзаголовка нет."
+	} else {
+		v.SublineHint = fmt.Sprintf("Подзаголовок «%s».", v.Subline)
+	}
+	return v.render(p, p.ArtTextTemplate)
+}
+
+func (v PromptVars) render(p Prompts, template string) string {
 	replacer := strings.NewReplacer(
 		"{art_prefix}", strings.TrimSpace(p.ArtPrefix),
-		"{art_prompt}", strings.TrimSpace(artPrompt),
-		"{text}", strings.TrimSpace(text),
+		"{art_prompt}", strings.TrimSpace(v.ArtPrompt),
+		"{text}", strings.TrimSpace(v.Text),
+		"{headline}", strings.TrimSpace(v.Headline),
+		"{subline}", strings.TrimSpace(v.Subline),
+		"{subline_hint}", strings.TrimSpace(v.SublineHint),
+		"{width}", strconv.Itoa(v.Width),
+		"{height}", strconv.Itoa(v.Height),
+		"{aspect}", v.Aspect,
+		"{orientation}", v.Orientation,
+		"{screen}", v.Screen,
 	)
-	return strings.Join(strings.Fields(replacer.Replace(p.ArtTemplate)), " ")
+	return strings.Join(strings.Fields(replacer.Replace(template)), " ")
+}
+
+// ArtSizeForScreen returns an image size with the same aspect ratio as the
+// panel. The long side is 1024 px and both sides are rounded to even pixels.
+func ArtSizeForScreen(width, height int) string {
+	const longSide = 1024
+	if width <= 0 || height <= 0 {
+		return "1024x1024"
+	}
+	var w, h int
+	if width >= height {
+		w = longSide
+		h = (longSide*height + width/2) / width
+	} else {
+		h = longSide
+		w = (longSide*width + height/2) / height
+	}
+	return fmt.Sprintf("%dx%d", evenAtLeastTwo(w), evenAtLeastTwo(h))
+}
+
+func evenAtLeastTwo(v int) int {
+	if v < 2 {
+		return 2
+	}
+	if v%2 != 0 {
+		return v + 1
+	}
+	return v
+}
+
+func gcd(a, b int) int {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	if a < 0 {
+		return -a
+	}
+	return a
 }
 
 // RGB converts a [3]uint8 config color to an opaque color.RGBA.
@@ -258,11 +381,16 @@ func (c Config) Validate() error {
 	}
 
 	r := c.Render
+	textMode := r.Text.Mode
+	if textMode == "" {
+		textMode = TextModeFont
+	}
+	usesFontLayout := textMode != TextModeArt || c.Offline
 	switch {
 	case r.Width <= 0 || r.Height <= 0:
 		return fmt.Errorf("render.width and render.height must be positive, got %dx%d", r.Width, r.Height)
-	case r.Width <= r.Height:
-		return fmt.Errorf("render.width must be greater than render.height (expected a horizontal banner), got %dx%d", r.Width, r.Height)
+	case usesFontLayout && r.Width <= r.Height:
+		return fmt.Errorf("render.width must be greater than render.height for the font layout (expected a horizontal banner), got %dx%d", r.Width, r.Height)
 	case strings.TrimSpace(r.OutDir) == "":
 		return fmt.Errorf("render.out_dir must not be empty")
 	case r.BannerFilename == "" || r.PreviewFilename == "":
@@ -340,6 +468,28 @@ func (c Config) Validate() error {
 		}
 	}
 
+	switch r.Text.Mode {
+	case "", TextModeFont:
+	case TextModeArt:
+		if !c.Offline {
+			tmpl := c.Prompts.ArtTextTemplate
+			switch {
+			case strings.TrimSpace(tmpl) == "":
+				return fmt.Errorf("prompts.art_text_template is required when render.text.mode is %q", TextModeArt)
+			case !strings.Contains(tmpl, "{art_prefix}"):
+				return fmt.Errorf("prompts.art_text_template must contain {art_prefix}")
+			case !strings.Contains(tmpl, "{art_prompt}"):
+				return fmt.Errorf("prompts.art_text_template must contain {art_prompt}")
+			case !strings.Contains(tmpl, "{headline}"):
+				return fmt.Errorf("prompts.art_text_template must contain {headline}")
+			case !strings.Contains(tmpl, "{subline}") && !strings.Contains(tmpl, "{subline_hint}"):
+				return fmt.Errorf("prompts.art_text_template must contain {subline} or {subline_hint}")
+			}
+		}
+	default:
+		return fmt.Errorf("render.text.mode must be %q or %q, got %q", TextModeFont, TextModeArt, r.Text.Mode)
+	}
+
 	if strings.TrimSpace(c.Prompts.System) == "" {
 		return fmt.Errorf("prompts.system must not be empty")
 	}
@@ -373,12 +523,8 @@ func (c Config) Validate() error {
 			return fmt.Errorf("yandex.gpt endpoint/model/max_tokens must not be empty")
 		case y.GPT.Temperature < 0:
 			return fmt.Errorf("yandex.gpt.temperature must be non-negative")
-		case y.ART.Endpoint == "" || y.ART.Model == "" || y.ART.OperationEndpoint == "":
-			return fmt.Errorf("yandex.art endpoint/model/operation_endpoint must not be empty")
-		case y.ART.AspectWidth <= 0 || y.ART.AspectHeight <= 0:
-			return fmt.Errorf("yandex.art aspect ratios must be positive")
-		case y.ART.PollInterval.Std() <= 0 || y.ART.Timeout.Std() <= 0:
-			return fmt.Errorf("yandex.art poll_interval and timeout must be positive")
+		case y.ART.Endpoint == "" || y.ART.Model == "" || y.ART.Size == "":
+			return fmt.Errorf("yandex.art endpoint/model/size must not be empty")
 		}
 	}
 	return nil

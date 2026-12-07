@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,20 +56,28 @@ func TestClientAgainstMockAPI(t *testing.T) {
 			"{\\\"headline\\\":\\\"КОФЕ\\\",\\\"subline\\\":\\\"350 РУБЛЕЙ\\\",\\\"accent_hex\\\":\\\"#FFD700\\\",\\\"art_prompt\\\":\\\"кофе\\\"}" +
 			`"}}]}}`))
 	})
-	mux.HandleFunc("/foundationModels/v1/imageGenerationAsync", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/v1/images/generations", func(w http.ResponseWriter, r *http.Request) {
 		requireAuth(t, r)
-		var payload artRequest
+		if got := r.Header.Get("OpenAI-Project"); got != "folder" {
+			t.Fatalf("OpenAI-Project = %q", got)
+		}
+		var payload imageRequest
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			t.Fatal(err)
 		}
-		if payload.ModelURI != "art://folder/yandex-art/latest" {
-			t.Fatalf("modelUri = %q", payload.ModelURI)
+		if payload.Model != "art://folder/aliceai-image-art-3.0" {
+			t.Fatalf("model = %q", payload.Model)
 		}
-		_, _ = w.Write([]byte(`{"id":"op1"}`))
-	})
-	mux.HandleFunc("/operations/op1", func(w http.ResponseWriter, r *http.Request) {
-		requireAuth(t, r)
-		_, _ = w.Write([]byte(`{"done":true,"response":{"image":"` + imageB64 + `"}}`))
+		if payload.Prompt != "кофе" && payload.Prompt != "баннер" {
+			t.Fatalf("prompt = %q", payload.Prompt)
+		}
+		if payload.Prompt == "кофе" && payload.Size != "1024x1024" {
+			t.Fatalf("size = %q", payload.Size)
+		}
+		if payload.Prompt == "баннер" && payload.Size != "1024x512" {
+			t.Fatalf("size = %q", payload.Size)
+		}
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + imageB64 + `"}]}`))
 	})
 
 	server := httptest.NewServer(mux)
@@ -89,13 +98,9 @@ func TestClientAgainstMockAPI(t *testing.T) {
 			MaxTokens:   "1000",
 		},
 		ART: config.ART{
-			Endpoint:          server.URL + "/foundationModels/v1/imageGenerationAsync",
-			Model:             "art://{folder_id}/yandex-art/latest",
-			OperationEndpoint: server.URL + "/operations/{operation_id}",
-			AspectWidth:       1,
-			AspectHeight:      1,
-			PollInterval:      config.Duration(time.Millisecond),
-			Timeout:           config.Duration(2 * time.Second),
+			Endpoint: server.URL + "/v1/images/generations",
+			Model:    "art://{folder_id}/aliceai-image-art-3.0",
+			Size:     "1024x1024",
 		},
 	})
 	ctx := context.Background()
@@ -122,6 +127,31 @@ func TestClientAgainstMockAPI(t *testing.T) {
 	}
 	if icon.Bounds().Dx() != 3 || icon.Bounds().Dy() != 3 {
 		t.Fatalf("icon size = %v", icon.Bounds())
+	}
+
+	banner, err := client.GenerateImage(ctx, "баннер", "1024x512")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if banner.Bounds().Dx() != 3 || banner.Bounds().Dy() != 3 {
+		t.Fatalf("banner size = %v", banner.Bounds())
+	}
+}
+
+func TestGenerateImageRejectsLongPrompt(t *testing.T) {
+	client := New(config.Yandex{
+		FolderID:    "folder",
+		APIKey:      "secret",
+		HTTPTimeout: config.Duration(time.Second),
+		ART: config.ART{
+			Endpoint: "http://127.0.0.1:1/unused",
+			Model:    "art://{folder_id}/aliceai-image-art-3.0",
+			Size:     "1024x1024",
+		},
+	})
+	long := strings.Repeat("я", MaxArtPromptRunes+1)
+	if _, err := client.GenerateImage(context.Background(), long, "1024x1024"); err == nil {
+		t.Fatal("prompt over the API limit was accepted")
 	}
 }
 

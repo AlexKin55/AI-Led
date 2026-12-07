@@ -77,7 +77,7 @@ python3 scripts/test_on_pc.py config/config.json --build-only
   "yandex": {
     "folder_id": "",
     "api_key": "",
-    "http_timeout": "60s",
+    "http_timeout": "120s",
     "stt": {
       "endpoint": "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize",
       "language": "ru-RU"
@@ -89,18 +89,14 @@ python3 scripts/test_on_pc.py config/config.json --build-only
       "max_tokens": "1000"
     },
     "art": {
-      "endpoint": "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync",
-      "model": "art://{folder_id}/yandex-art/latest",
-      "operation_endpoint": "https://operation.api.cloud.yandex.net/operations/{operation_id}",
-      "aspect_width": 1,
-      "aspect_height": 1,
-      "poll_interval": "1.5s",
-      "timeout": "30s"
+      "endpoint": "https://ai.api.cloud.yandex.net/v1/images/generations",
+      "model": "art://{folder_id}/aliceai-image-art-3.0",
+      "size": "1024x1024"
     }
   },
   "render": { "...": "размеры, шрифт, цвета, glow, офлайн-макет" },
   "video": { "...": "fps, длительность, ffmpeg, H.264" },
-  "prompts": { "...": "system/user_template для YandexGPT и art_prefix/art_template для YandexART" }
+  "prompts": { "...": "system/user_template для YandexGPT, art_prefix/art_template/art_text_template для Alice AI ART" }
 }
 ```
 
@@ -136,7 +132,7 @@ python3 scripts/test_on_pc.py config/config.json --build-only
   строятся эвристикой, иконка рисуется процедурно. Удобно для проверки рендера
   и видео. Ключи Yandex при этом не нужны.
 - `"offline": false` — полный пайплайн: SpeechKit (если задан `audio`),
-  YandexGPT, YandexART. Нужно заполнить `yandex.folder_id` и
+  YandexGPT, Alice AI ART. Нужно заполнить `yandex.folder_id` и
   `yandex.api_key`.
 
 Для облачного режима сервисному аккаунту нужны роли:
@@ -145,11 +141,16 @@ python3 scripts/test_on_pc.py config/config.json --build-only
 - `ai.languageModels.user`
 - `ai.imageGeneration.user`
 
+Иконки генерирует модель `aliceai-image-art-3.0` через OpenAI-совместимый
+Images API (`https://ai.api.cloud.yandex.net/v1/images/generations`). Старый URI
+`art://{folder_id}/yandex-art/latest` выведен из эксплуатации и больше не
+обслуживается.
+
 ### Основные параметры `render`
 
 | Поле | Назначение |
 |---|---|
-| `width`, `height` | физический размер LED-экрана; для H.264 должны быть чётными |
+| `width`, `height` | физический размер LED-экрана; для H.264 должны быть чётными. В режиме `text.mode: "font"` нужен горизонтальный экран (`width > height`), в режиме `"art"` — любой, включая вертикальный и нестандартный |
 | `out_dir` | каталог результатов |
 | `font_path` | свой TTF с кириллицей; пусто — встроенный Montserrat ExtraBold |
 | `banner_filename`, `preview_filename` | имена PNG-файлов |
@@ -159,6 +160,7 @@ python3 scripts/test_on_pc.py config/config.json --build-only
 | `default_art_prompt` | промпт иконки, если LLM его не вернул |
 | `min_accent_brightness` | минимальная яркость акцента; слишком тёмный цвет заменяется |
 | `icon.*` | порог чёрного, контраст, размер иконки |
+| `text.mode` | `"art"` — Alice AI ART рисует всю вывеску вместе с надписями; `"font"` — текст рисуется встроенным шрифтом |
 | `text.*` | цвет подзаголовка, минимальная ширина панели, отступы, зоны заголовка/подзаголовка, кегль, glow, финальный порог чёрного |
 | `offline.*` | палитра, эвристика слов и геометрия процедурной иконки |
 
@@ -180,15 +182,57 @@ python3 scripts/test_on_pc.py config/config.json --build-only
   Туда подставляется текст из `text_file` или результат распознавания аудио.
 - `prompts.art_prefix` — фиксированная тема/роль для генерации картинки.
   По умолчанию это дизайнер вывесок кафе.
-- `prompts.art_template` — итоговый промпт для YandexART. Должен содержать
+- `prompts.art_template` — промпт для режима `text.mode: "font"`: генерируется
+  только иконка, а заголовок и подзаголовок рисуются шрифтом. Должен содержать
   `{art_prefix}`, `{art_prompt}` и `{text}`.
+- `prompts.art_text_template` — промпт для режима `text.mode: "art"`: модель
+  рисует всю вывеску вместе с точными надписями. Должен содержать
+  `{art_prefix}`, `{art_prompt}` и `{headline}`, а также `{subline}` или
+  `{subline_hint}`. Если подзаголовка нет, `{subline_hint}` подставляет
+  «Подзаголовка нет.».
 
-Пример: если `art_prompt` от YandexGPT — «ароматная чашка латте под дождём»,
-а в `input/text.txt` — «Скидка 20% на латте, пока идёт дождь», то в YandexART
-уйдёт промпт вида:
+Режим вывода текста задаётся в `config.json`:
+
+```json
+"render": {
+  "text": {
+    "mode": "art"
+  }
+}
+```
+
+- `"art"` (по умолчанию в поставляемом конфиге) — Alice AI ART генерирует
+  готовую неоновую вывеску с надписями. Размер холста подбирается автоматически
+  под пропорции экрана: например, `256×128` → `1024x512`, `128×256` → `512x1024`.
+  Работает и для вертикальных, и для нестандартных экранов.
+- `"font"` — генерируется только квадратная иконка, а заголовок и подзаголовок
+  рисуются встроенным шрифтом. Этот режим даёт пиксельно-точный текст и работает
+  офлайн, но требует горизонтальный экран (`width > height`).
+
+Промпт Alice AI ART ограничен 500 символами — при превышении клиент вернёт
+понятную ошибку до обращения к API.
+
+Все шаблоны (`system`, `user_template`, `art_template`, `art_text_template`)
+поддерживают геометрию экрана. Она вычисляется из `render.width` и
+`render.height`:
+
+- `{screen}` — `256×128 px, соотношение сторон 2:1, горизонтальный экран`;
+- `{aspect}` — сокращённое соотношение сторон, например `2:1`, `1:2`, `9:16`;
+- `{orientation}` — `горизонтальный`, `вертикальный` или `квадратный`;
+- `{width}` и `{height}` — физические размеры экрана.
+
+Пример для режима `text.mode: "font"`: если `art_prompt` от YandexGPT —
+«ароматная чашка латте под дождём», а в `input/text.txt` — «Скидка 20% на
+латте, пока идёт дождь», то в Alice AI ART уйдёт промпт вида:
 
 ```text
-Ты дизайнер вывесок в кафе, рисуй вывески строго по техзаданию клиента. ароматная чашка латте под дождём Техзадание клиента: Скидка 20% на латте, пока идёт дождь
+Ты дизайнер вывесок в кафе, рисуй вывески строго по техзаданию клиента. ароматная чашка латте под дождём Формат изображения: 2:1, горизонтальный экран. Техзадание клиента: Скидка 20% на латте, пока идёт дождь
+```
+
+В режиме `text.mode: "art"` тот же запуск отправит примерно такой промпт:
+
+```text
+Ты дизайнер вывесок в кафе, рисуй вывески строго по техзаданию клиента. Нарисуй неоновую LED-вывеску кафе на чёрном фоне. Сцена: ароматная чашка латте под дождём Крупная надпись строго «ЛАТТЕ ПОД ДОЖДЁМ». Подзаголовок «СКИДКА 20%». Формат изображения: 2:1, горизонтальный экран. Без других слов и букв.
 ```
 
 Таким образом картинка генерируется как вывеска для кафе и учитывает описание
@@ -202,13 +246,18 @@ python3 scripts/test_on_pc.py config/config.json --build-only
    API STT рассчитан на короткие сообщения (примерно до 1 МБ / 30 секунд).
 2. **YandexGPT** — превращает запрос в строгий JSON:
    `headline`, `subline`, `accent_hex`, `art_prompt`.
-3. **YandexART** (асинхронно) — генерирует квадратную неоновую иконку;
-   операция опрашивается с интервалом `yandex.art.poll_interval`.
-4. **Постобработка иконки** — пиксели ниже `render.icon.black_threshold`
-   обнуляются, неон умножается на `render.icon.contrast`, иконка
-   масштабируется в квадрат `height × height`.
-5. **Рендер текста** — заголовок и подзаголовок автоматически вписываются в
-   правую часть кадра, затем к тексту добавляется размытое неоновое гало.
+3. **Alice AI ART** (Images API, синхронно) — модель
+   `art://{folder_id}/aliceai-image-art-3.0`:
+   - в режиме `text.mode: "art"` генерирует всю вывеску с надписями на холсте,
+     пропорциональном экрану (`1024x512` для `256×128` и т.п.);
+   - в режиме `text.mode: "font"` генерирует квадратную иконку размером
+     `yandex.art.size`.
+4. **Постобработка** — пиксели ниже `render.icon.black_threshold` обнуляются,
+   неон умножается на `render.icon.contrast`, изображение масштабируется до
+   физического размера экрана.
+5. **Рендер текста** — только в режиме `"font"`: заголовок и подзаголовок
+   автоматически вписываются в правую часть кадра, затем к тексту добавляется
+   размытое неоновое гало. В режиме `"art"` текст уже нарисован моделью.
 6. **Финальная очистка** — все пиксели с яркостью ниже
    `render.text.final_black_threshold` принудительно становятся `RGB(0,0,0)`.
 7. **Экспорт** — PNG, превью с сеткой и MP4: H.264, `yuv420p`, яркость неона
@@ -233,7 +282,7 @@ AI-Led/
 │   ├── config/                  # загрузка и валидация JSON
 │   ├── pipeline/                # оркестрация шагов
 │   ├── video/                   # потоковая сборка MP4 через ffmpeg
-│   └── yandex/                  # SpeechKit, YandexGPT, YandexART
+│   └── yandex/                  # SpeechKit, YandexGPT, Alice AI ART
 ├── assets/
 │   ├── assets.go                # go:embed
 │   ├── Montserrat-ExtraBold.ttf

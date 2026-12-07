@@ -40,3 +40,32 @@ func PostProcessIcon(src image.Image, size int, settings IconSettings) *image.RG
 	blackenBelow(dst, settings.PostScaleThreshold)
 	return dst
 }
+
+// PostProcessFull prepares a generated image that already contains the banner
+// text. Unlike an icon it is scaled to the whole panel instead of a square cell,
+// so the aspect ratio of the generated image should match the screen.
+func PostProcessFull(src image.Image, width, height int, settings IconSettings) *image.RGBA {
+	if src == nil {
+		return NewCanvas(width, height)
+	}
+	b := src.Bounds()
+	tmp := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+	stddraw.Draw(tmp, tmp.Bounds(), src, b.Min, stddraw.Src)
+
+	for i := 0; i < len(tmp.Pix); i += 4 {
+		r, g, blue := tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2]
+		if maxChannel(r, g, blue) < settings.BlackThreshold {
+			tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2] = 0, 0, 0
+		} else {
+			tmp.Pix[i] = clamp8(float64(r) * settings.Contrast)
+			tmp.Pix[i+1] = clamp8(float64(g) * settings.Contrast)
+			tmp.Pix[i+2] = clamp8(float64(blue) * settings.Contrast)
+		}
+		tmp.Pix[i+3] = 255
+	}
+
+	dst := NewCanvas(width, height)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), tmp, tmp.Bounds(), xdraw.Src, nil)
+	blackenBelow(dst, settings.PostScaleThreshold)
+	return dst
+}

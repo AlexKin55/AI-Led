@@ -42,6 +42,32 @@ func (r *Renderer) Build(spec Spec, icon image.Image) (*Scene, error) {
 	}, nil
 }
 
+// NewFullRenderer builds a renderer for images that already contain the banner
+// text. It neither parses a font nor requires a horizontal panel, so vertical
+// and non-standard screens work in text.mode "art".
+func NewFullRenderer(settings Settings) *Renderer {
+	return &Renderer{settings: settings}
+}
+
+// BuildFull turns a generated image that already contains the banner text into
+// a scene. The whole image pulses in the video, so it lives on the neon layer
+// while the base stays black.
+func (r *Renderer) BuildFull(src image.Image) (*Scene, error) {
+	if src == nil {
+		return nil, fmt.Errorf("banner image is nil")
+	}
+
+	width, height := r.settings.Width, r.settings.Height
+	full := PostProcessFull(src, width, height, r.settings.Icon)
+	return &Scene{
+		Width:          width,
+		Height:         height,
+		Base:           NewCanvas(width, height),
+		Neon:           full,
+		finalThreshold: r.settings.Text.FinalBlackThreshold,
+	}, nil
+}
+
 // Frame composites the two layers at the requested neon brightness. A final
 // threshold keeps every non-emitting pixel at exactly RGB(0,0,0).
 func (s *Scene) Frame(pulse float64) *image.RGBA {

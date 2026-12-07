@@ -88,16 +88,23 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	result.Text = text
 
 	settings := banner.SettingsFromConfig(cfg.Render)
+	promptVars := config.NewPromptVars(cfg.Render.Width, cfg.Render.Height)
+	textMode := cfg.Render.Text.Mode
+	if textMode == "" {
+		textMode = config.TextModeFont
+	}
 	var spec banner.Spec
 	var icon image.Image
+	var fullBanner image.Image
 	if cfg.Offline {
 		spec = banner.FallbackSpec(text, settings)
 		icon = banner.ProceduralNeonIcon(settings.IconSize(), settings.Accent(spec), settings.Offline.Icon)
 		logger.Printf("Offline-режим: %s / %s / %s", spec.Headline, spec.Subline, spec.AccentHex)
 	} else {
 		logger.Printf("Генерирую структуру баннера через YandexGPT")
-		userPrompt := strings.ReplaceAll(cfg.Prompts.UserTemplate, "{text}", text)
-		raw, err := client.Complete(ctx, cfg.Prompts.System, userPrompt)
+		systemPrompt := cfg.Prompts.SystemPrompt(promptVars)
+		userPrompt := cfg.Prompts.UserPrompt(text, promptVars)
+		raw, err := client.Complete(ctx, systemPrompt, userPrompt)
 		if err != nil {
 			return result, fmt.Errorf("YandexGPT: %w", err)
 		}
@@ -107,22 +114,42 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 		logger.Printf("Баннер: %s / %s / %s", spec.Headline, spec.Subline, spec.AccentHex)
 
-		// The picture is always a cafe signboard: the fixed art prefix and the
-		// client's brief are added to the scene before YandexART is called.
-		artPrompt := cfg.Prompts.ArtRequest(spec.ArtPrompt, text)
-		logger.Printf("Промпт YandexART: %s", artPrompt)
-		icon, err = client.GenerateIcon(ctx, artPrompt)
-		if err != nil {
-			return result, fmt.Errorf("YandexART: %w", err)
+		if textMode == config.TextModeArt {
+			// Alice AI ART draws the whole signboard, including the exact
+			// headline and subline, on a canvas matching the screen aspect.
+			artPrompt := cfg.Prompts.ArtTextRequest(spec.ArtPrompt, text, spec.Headline, spec.Subline, promptVars)
+			size := config.ArtSizeForScreen(cfg.Render.Width, cfg.Render.Height)
+			logger.Printf("Промпт Alice AI ART (текст, %s): %s", size, artPrompt)
+			fullBanner, err = client.GenerateImage(ctx, artPrompt, size)
+			if err != nil {
+				return result, fmt.Errorf("Alice AI ART: %w", err)
+			}
+		} else {
+			// The picture is a cafe signboard: the fixed art prefix and the
+			// client's brief are added to the scene before Alice AI ART is called.
+			artPrompt := cfg.Prompts.ArtRequest(spec.ArtPrompt, text, promptVars)
+			logger.Printf("Промпт Alice AI ART (иконка): %s", artPrompt)
+			icon, err = client.GenerateIcon(ctx, artPrompt)
+			if err != nil {
+				return result, fmt.Errorf("Alice AI ART: %w", err)
+			}
 		}
 	}
 	result.Spec = spec
 
-	renderer, err := banner.NewRenderer(settings, opts.FontData)
-	if err != nil {
-		return result, err
+	var (
+		scene *banner.Scene
+		err   error
+	)
+	if fullBanner != nil {
+		scene, err = banner.NewFullRenderer(settings).BuildFull(fullBanner)
+	} else {
+		renderer, renderErr := banner.NewRenderer(settings, opts.FontData)
+		if renderErr != nil {
+			return result, renderErr
+		}
+		scene, err = renderer.Build(spec, icon)
 	}
-	scene, err := renderer.Build(spec, icon)
 	if err != nil {
 		return result, fmt.Errorf("compose banner: %w", err)
 	}

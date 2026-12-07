@@ -13,51 +13,42 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"ledgen/internal/config"
 )
 
-// Client talks to Yandex SpeechKit, YandexGPT and YandexART.
+// Client talks to Yandex SpeechKit, YandexGPT and Alice AI ART.
 type Client struct {
 	FolderID string
 	APIKey   string
 
-	HTTP              *http.Client
-	STTEndpoint       string
-	Language          string
-	GPTEndpoint       string
-	GPTModel          string
-	GPTTemperature    float64
-	GPTMaxTokens      string
-	ArtEndpoint       string
-	ArtModel          string
-	OperationEndpoint string
-	ArtAspectWidth    int
-	ArtAspectHeight   int
-	PollInterval      time.Duration
-	ArtTimeout        time.Duration
+	HTTP           *http.Client
+	STTEndpoint    string
+	Language       string
+	GPTEndpoint    string
+	GPTModel       string
+	GPTTemperature float64
+	GPTMaxTokens   string
+	ArtEndpoint    string
+	ArtModel       string
+	ArtSize        string
 }
 
 // New creates a client from the JSON configuration.
 func New(cfg config.Yandex) *Client {
 	return &Client{
-		FolderID:          cfg.FolderID,
-		APIKey:            cfg.APIKey,
-		HTTP:              &http.Client{Timeout: cfg.HTTPTimeout.Std()},
-		STTEndpoint:       cfg.STT.Endpoint,
-		Language:          cfg.STT.Language,
-		GPTEndpoint:       cfg.GPT.Endpoint,
-		GPTModel:          cfg.GPTModelURI(),
-		GPTTemperature:    cfg.GPT.Temperature,
-		GPTMaxTokens:      cfg.GPT.MaxTokens,
-		ArtEndpoint:       cfg.ART.Endpoint,
-		ArtModel:          cfg.ARTModelURI(),
-		OperationEndpoint: cfg.ART.OperationEndpoint,
-		ArtAspectWidth:    cfg.ART.AspectWidth,
-		ArtAspectHeight:   cfg.ART.AspectHeight,
-		PollInterval:      cfg.ART.PollInterval.Std(),
-		ArtTimeout:        cfg.ART.Timeout.Std(),
+		FolderID:       cfg.FolderID,
+		APIKey:         cfg.APIKey,
+		HTTP:           &http.Client{Timeout: cfg.HTTPTimeout.Std()},
+		STTEndpoint:    cfg.STT.Endpoint,
+		Language:       cfg.STT.Language,
+		GPTEndpoint:    cfg.GPT.Endpoint,
+		GPTModel:       cfg.GPTModelURI(),
+		GPTTemperature: cfg.GPT.Temperature,
+		GPTMaxTokens:   cfg.GPT.MaxTokens,
+		ArtEndpoint:    cfg.ART.Endpoint,
+		ArtModel:       cfg.ARTModelURI(),
+		ArtSize:        cfg.ART.Size,
 	}
 }
 
@@ -79,7 +70,7 @@ func (c *Client) Recognize(ctx context.Context, audio []byte, lang string) (stri
 	q.Set("lang", lang)
 	u.RawQuery = q.Encode()
 
-	body, err := c.request(ctx, http.MethodPost, u.String(), bytes.NewReader(audio), "application/octet-stream")
+	body, err := c.request(ctx, http.MethodPost, u.String(), bytes.NewReader(audio), "application/octet-stream", nil)
 	if err != nil {
 		return "", err
 	}
@@ -110,7 +101,7 @@ func (c *Client) Complete(ctx context.Context, systemPrompt, userPrompt string) 
 			{Role: "user", Text: userPrompt},
 		},
 	}
-	body, err := c.postJSON(ctx, c.GPTEndpoint, payload)
+	body, err := c.postJSON(ctx, c.GPTEndpoint, payload, nil)
 	if err != nil {
 		return "", err
 	}
@@ -136,84 +127,58 @@ func (c *Client) Complete(ctx context.Context, systemPrompt, userPrompt string) 
 	return text, nil
 }
 
-// GenerateIcon starts a YandexART generation operation and waits for the image.
+// MaxArtPromptRunes is the documented limit of the Alice AI ART Images API.
+const MaxArtPromptRunes = 500
+
+// GenerateIcon asks Alice AI ART for a square icon through the
+// OpenAI-compatible Images API.
 func (c *Client) GenerateIcon(ctx context.Context, prompt string) (image.Image, error) {
-	payload := artRequest{
-		ModelURI: c.ArtModel,
-		GenerationOptions: artGenerationOptions{
-			AspectRatio: aspectRatio{WidthRatio: c.ArtAspectWidth, HeightRatio: c.ArtAspectHeight},
-		},
-		Messages: []artMessage{{Weight: 1, Text: prompt}},
+	return c.GenerateImage(ctx, prompt, c.ArtSize)
+}
+
+// GenerateImage asks Alice AI ART for an image of the requested size. An empty
+// size falls back to yandex.art.size from the config.
+func (c *Client) GenerateImage(ctx context.Context, prompt, size string) (image.Image, error) {
+	if n := len([]rune(prompt)); n > MaxArtPromptRunes {
+		return nil, fmt.Errorf("Alice AI ART prompt is %d characters, the API limit is %d", n, MaxArtPromptRunes)
 	}
-	body, err := c.postJSON(ctx, c.ArtEndpoint, payload)
+	if strings.TrimSpace(size) == "" {
+		size = c.ArtSize
+	}
+	payload := imageRequest{
+		Model:  c.ArtModel,
+		Prompt: prompt,
+		Size:   size,
+	}
+	body, err := c.postJSON(ctx, c.ArtEndpoint, payload, map[string]string{
+		"OpenAI-Project": c.FolderID,
+	})
 	if err != nil {
 		return nil, err
 	}
-	var started struct {
-		ID string `json:"id"`
+	var response struct {
+		Data []struct {
+			B64JSON string `json:"b64_json"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &started); err != nil {
-		return nil, fmt.Errorf("decode YandexART start response: %w", err)
-	}
-	if started.ID == "" {
-		return nil, fmt.Errorf("YandexART returned no operation id: %s", truncate(body, 600))
-	}
-
-	pollCtx, cancel := context.WithTimeout(ctx, c.ArtTimeout)
-	defer cancel()
-
-	for {
-		op, err := c.operation(pollCtx, started.ID)
-		if err != nil {
-			return nil, err
-		}
-		if op.Error != nil {
-			return nil, fmt.Errorf("YandexART operation failed (%d): %s", op.Error.Code, op.Error.Message)
-		}
-		if op.Done {
-			encoded := ""
-			if op.Response != nil {
-				encoded = op.Response.Image
-				if encoded == "" && len(op.Response.Images) > 0 {
-					encoded = op.Response.Images[0]
-				}
-			}
-			if encoded == "" {
-				return nil, fmt.Errorf("YandexART operation is done but returned no image")
-			}
-			return decodeImage(encoded)
-		}
-
-		select {
-		case <-pollCtx.Done():
-			return nil, fmt.Errorf("YandexART timed out after %s", c.ArtTimeout)
-		case <-time.After(c.PollInterval):
-		}
-	}
-}
-
-func (c *Client) operation(ctx context.Context, id string) (operationResponse, error) {
-	endpoint := strings.ReplaceAll(c.OperationEndpoint, "{operation_id}", url.PathEscape(id))
-	body, err := c.request(ctx, http.MethodGet, endpoint, nil, "")
-	if err != nil {
-		return operationResponse{}, err
-	}
-	var response operationResponse
 	if err := json.Unmarshal(body, &response); err != nil {
-		return operationResponse{}, fmt.Errorf("decode Yandex operation: %w", err)
+		return nil, fmt.Errorf("decode Alice AI ART response: %w", err)
 	}
-	return response, nil
+	if len(response.Data) == 0 || strings.TrimSpace(response.Data[0].B64JSON) == "" {
+		return nil, fmt.Errorf("Alice AI ART returned no image: %s", truncate(body, 600))
+	}
+	return decodeImage(response.Data[0].B64JSON)
 }
 
-func (c *Client) postJSON(ctx context.Context, endpoint string, payload any) ([]byte, error) {
+func (c *Client) postJSON(ctx context.Context, endpoint string, payload any, headers map[string]string) ([]byte, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
-	return c.request(ctx, http.MethodPost, endpoint, bytes.NewReader(data), "application/json")
+	return c.request(ctx, http.MethodPost, endpoint, bytes.NewReader(data), "application/json", headers)
 }
 
-func (c *Client) request(ctx context.Context, method, endpoint string, body io.Reader, contentType string) ([]byte, error) {
+func (c *Client) request(ctx context.Context, method, endpoint string, body io.Reader, contentType string, headers map[string]string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
 	if err != nil {
 		return nil, err
@@ -222,6 +187,9 @@ func (c *Client) request(ctx context.Context, method, endpoint string, body io.R
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for name, value := range headers {
+		req.Header.Set(name, value)
 	}
 
 	resp, err := c.HTTP.Do(req)
@@ -283,38 +251,8 @@ type message struct {
 	Text string `json:"text"`
 }
 
-type artRequest struct {
-	ModelURI          string               `json:"modelUri"`
-	GenerationOptions artGenerationOptions `json:"generationOptions"`
-	Messages          []artMessage         `json:"messages"`
-}
-
-type artGenerationOptions struct {
-	AspectRatio aspectRatio `json:"aspectRatio"`
-}
-
-type aspectRatio struct {
-	WidthRatio  int `json:"widthRatio"`
-	HeightRatio int `json:"heightRatio"`
-}
-
-type artMessage struct {
-	Weight float64 `json:"weight"`
-	Text   string  `json:"text"`
-}
-
-type operationResponse struct {
-	Done     bool             `json:"done"`
-	Error    *operationError  `json:"error"`
-	Response *operationResult `json:"response"`
-}
-
-type operationError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-type operationResult struct {
-	Image  string   `json:"image"`
-	Images []string `json:"images"`
+type imageRequest struct {
+	Model  string `json:"model"`
+	Prompt string `json:"prompt"`
+	Size   string `json:"size"`
 }
