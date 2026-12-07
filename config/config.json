@@ -1,0 +1,119 @@
+{
+  "text_file": "input/text.txt",
+  "audio": "",
+  "offline": false,
+
+  "yandex": {
+    "folder_id": "b1gq4vq5854be93qvm16",
+    "api_key": "",
+    "http_timeout": "60s",
+    "stt": {
+      "endpoint": "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize",
+      "language": "ru-RU"
+    },
+    "gpt": {
+      "endpoint": "https://llm.api.cloud.yandex.net/foundationModels/v1/completion",
+      "model": "gpt://{folder_id}/yandexgpt/latest",
+      "temperature": 0.3,
+      "max_tokens": "1000"
+    },
+    "art": {
+      "endpoint": "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync",
+      "model": "art://{folder_id}/yandex-art/latest",
+      "operation_endpoint": "https://operation.api.cloud.yandex.net/operations/{operation_id}",
+      "aspect_width": 1,
+      "aspect_height": 1,
+      "poll_interval": "1.5s",
+      "timeout": "30s"
+    }
+  },
+
+  "render": {
+    "width": 256,
+    "height": 128,
+    "out_dir": "./output",
+    "font_path": "",
+    "banner_filename": "banner.png",
+    "preview_filename": "preview_4x.png",
+    "preview_scale": 4,
+    "grid_rgb": [34, 38, 42],
+    "border_rgb": [70, 74, 80],
+    "default_accent": "#00FFFF",
+    "default_art_prompt": "неоновая иконка для LED-вывески, яркий светящийся контур, чистый чёрный фон, без текста",
+    "min_accent_brightness": 80,
+    "icon": {
+      "black_threshold": 40,
+      "contrast": 1.25,
+      "post_scale_threshold": 12,
+      "cell_ratio": 1.0
+    },
+    "text": {
+      "subline_color": "#FFFFFF",
+      "min_pane_width": 24,
+      "padding_ratio": 0.0416666667,
+      "min_padding": 4,
+      "edge_margin_ratio": 0.03125,
+      "min_edge_margin": 2,
+      "head_zone_ratio": 0.52,
+      "zone_gap": 2,
+      "max_lines_headline": 2,
+      "max_lines_subline": 2,
+      "glow_radius": 5,
+      "glow_sigma": 4.0,
+      "glow_weight": 0.95,
+      "glow_threshold": 15,
+      "final_black_threshold": 15,
+      "min_font_size": 5,
+      "fallback_font_size": 6,
+      "line_height_extra": 1
+    },
+    "offline": {
+      "accent_palette": ["#00FFFF", "#FF2A85", "#FFD700", "#7CFF00", "#FF6B00"],
+      "headline_words": 3,
+      "subline_words": 2,
+      "skip_words": ["сделай", "акцию", "акция", "скидка", "предложение", "предлагаем", "новинка"],
+      "stop_words": ["за", "в", "на", "и", "с", "по", "для", "от", "до"],
+      "icon": {
+        "ring_radius_ratio": 0.53,
+        "ring_thickness_ratio": 0.052,
+        "ray_count": 8,
+        "long_ray_inner_ratio": 0.30,
+        "long_ray_outer_ratio": 0.80,
+        "long_ray_thickness_ratio": 0.060,
+        "short_ray_inner_ratio": 0.40,
+        "short_ray_outer_ratio": 0.68,
+        "short_ray_thickness_ratio": 0.042,
+        "center_radius_ratio": 0.075,
+        "glow_radius_ratio": 0.16,
+        "glow_sigma_ratio": 0.11,
+        "glow_weight": 1.10,
+        "hot_core": 0.60,
+        "min_visible": 0.035,
+        "black_threshold": 10
+      }
+    }
+  },
+
+  "video": {
+    "enabled": true,
+    "filename": "banner.mp4",
+    "fps": 25,
+    "duration": "5s",
+    "pulse_min": 0.85,
+    "pulse_max": 1.0,
+    "ffmpeg_path": "ffmpeg",
+    "input_pixel_format": "rgba",
+    "codec": "libx264",
+    "preset": "medium",
+    "crf": 18,
+    "pixel_format": "yuv420p",
+    "move_flags": "+faststart"
+  },
+
+  "prompts": {
+    "system": "Ты — арт-директор неоновой LED-вывески кафе 256×128. Отвечай строго одним JSON-объектом без пояснений и markdown. Поля: headline — 1–3 слова заглавными буквами на русском; subline — короткая цена или выгода заглавными буквами, можно пустую строку; accent_hex — яркий неоновый цвет в формате #RRGGBB; art_prompt — короткое описание неоновой иконки на русском языке, которая подходит для вывески кафе, строго на чёрном фоне, без текста и букв в изображении.",
+    "user_template": "Преврати текст в неоновый баннер: {text}",
+    "art_prefix": "Ты дизайнер вывесок в кафе, рисуй вывески строго по техзаданию клиента.",
+    "art_template": "{art_prefix} {art_prompt} Техзадание клиента: {text}"
+  }
+}
