@@ -23,6 +23,9 @@ type Options struct {
 	Config   config.Config
 	FontData []byte
 	Logger   *log.Logger
+	// Style is the requested art style id (see prompts.styles). Empty means the
+	// config default.
+	Style string
 }
 
 // Result describes the files produced by a run.
@@ -58,6 +61,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 			return result, err
 		}
 		logger.Printf("Читаю описание: %s", cfg.TextFile)
+		logger.Printf("Текст описания: %q", text)
 		if cfg.Audio != "" {
 			logger.Printf("Задан text_file, аудио %s игнорируется", cfg.Audio)
 		}
@@ -66,6 +70,9 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	var client *yandex.Client
 	if !cfg.Offline {
 		client = yandex.New(cfg.Yandex)
+		client.Logger = logger
+		logger.Printf("Yandex-клиент: GPT=%s, ART=%s, STT=%s",
+			cfg.Yandex.GPTModelURI(), cfg.Yandex.ARTModelURI(), cfg.Yandex.STT.Endpoint)
 	}
 
 	// A text file has priority over audio. Audio is used only when no text file
@@ -89,12 +96,17 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 
 	settings := banner.SettingsFromConfig(cfg.Render)
 	promptVars := config.NewPromptVars(cfg.Render.Width, cfg.Render.Height)
+	style := cfg.Prompts.EffectiveStyle(opts.Style)
+	promptVars.Style = style.Prompt
 	textMode := cfg.Render.Text.Mode
 	if textMode == "" {
 		textMode = config.TextModeFont
 	}
+	logger.Printf("Режим текста: %q, геометрия экрана: %s", textMode, promptVars.Screen)
+	logger.Printf("Стиль вывески: %s (%s)", style.Title, style.ID)
 	var spec banner.Spec
 	var icon image.Image
+	var background image.Image
 	var fullBanner image.Image
 	if cfg.Offline {
 		spec = banner.FallbackSpec(text, settings)
@@ -104,35 +116,43 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		logger.Printf("Генерирую структуру баннера через YandexGPT")
 		systemPrompt := cfg.Prompts.SystemPrompt(promptVars)
 		userPrompt := cfg.Prompts.UserPrompt(text, promptVars)
+		logger.Printf("YandexGPT system-промпт: %s", systemPrompt)
+		logger.Printf("YandexGPT user-промпт: %s", userPrompt)
 		raw, err := client.Complete(ctx, systemPrompt, userPrompt)
 		if err != nil {
 			return result, fmt.Errorf("YandexGPT: %w", err)
 		}
+		logger.Printf("YandexGPT ответ: %s", raw)
 		spec, err = banner.ParseSpec(raw, text, settings)
 		if err != nil {
 			return result, fmt.Errorf("parse banner spec: %w", err)
 		}
-		logger.Printf("Баннер: %s / %s / %s", spec.Headline, spec.Subline, spec.AccentHex)
+		logger.Printf("Спека баннера: headline=%q subline=%q accent=%s art_prompt=%q",
+			spec.Headline, spec.Subline, spec.AccentHex, spec.ArtPrompt)
 
+		size := config.ArtSizeForScreen(cfg.Render.Width, cfg.Render.Height)
 		if textMode == config.TextModeArt {
 			// Alice AI ART draws the whole signboard, including the exact
 			// headline and subline, on a canvas matching the screen aspect.
 			artPrompt := cfg.Prompts.ArtTextRequest(spec.ArtPrompt, text, spec.Headline, spec.Subline, promptVars)
-			size := config.ArtSizeForScreen(cfg.Render.Width, cfg.Render.Height)
 			logger.Printf("Промпт Alice AI ART (текст, %s): %s", size, artPrompt)
 			fullBanner, err = client.GenerateImage(ctx, artPrompt, size)
 			if err != nil {
 				return result, fmt.Errorf("Alice AI ART: %w", err)
 			}
+			logger.Printf("Alice AI ART: получено изображение %dx%d (запрошено %s)",
+				fullBanner.Bounds().Dx(), fullBanner.Bounds().Dy(), size)
 		} else {
-			// The picture is a cafe signboard: the fixed art prefix and the
-			// client's brief are added to the scene before Alice AI ART is called.
+			// Alice AI ART draws a full-size advertising scene without text.
+			// The headline and subline are overlaid with the built-in font.
 			artPrompt := cfg.Prompts.ArtRequest(spec.ArtPrompt, text, promptVars)
-			logger.Printf("Промпт Alice AI ART (иконка): %s", artPrompt)
-			icon, err = client.GenerateIcon(ctx, artPrompt)
+			logger.Printf("Промпт Alice AI ART (фон, %s): %s", size, artPrompt)
+			background, err = client.GenerateImage(ctx, artPrompt, size)
 			if err != nil {
 				return result, fmt.Errorf("Alice AI ART: %w", err)
 			}
+			logger.Printf("Alice AI ART: получено изображение %dx%d (запрошено %s)",
+				background.Bounds().Dx(), background.Bounds().Dy(), size)
 		}
 	}
 	result.Spec = spec
@@ -141,9 +161,23 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		scene *banner.Scene
 		err   error
 	)
-	if fullBanner != nil {
+	switch {
+	case fullBanner != nil:
+		// text.mode "art": the generated image already contains the text.
+		logger.Printf("Компоновка: art — изображение уже содержит надпись")
 		scene, err = banner.NewFullRenderer(settings).BuildFull(fullBanner)
-	} else {
+	case background != nil:
+		// text.mode "font": overlay the built-in font text on a full-size image.
+		logger.Printf("Компоновка: font — надпись накладывается на картинку %dx%d",
+			background.Bounds().Dx(), background.Bounds().Dy())
+		renderer, renderErr := banner.NewRenderer(settings, opts.FontData)
+		if renderErr != nil {
+			return result, renderErr
+		}
+		scene, err = renderer.BuildOverlay(spec, background)
+	default:
+		// Offline mode keeps the procedural icon next to the text pane.
+		logger.Printf("Компоновка: offline — процедурная иконка %dpx + текст", settings.IconSize())
 		renderer, renderErr := banner.NewRenderer(settings, opts.FontData)
 		if renderErr != nil {
 			return result, renderErr
@@ -153,6 +187,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return result, fmt.Errorf("compose banner: %w", err)
 	}
+	logger.Printf("Кадр собран: %dx%d", scene.Width, scene.Height)
 
 	if err := os.MkdirAll(cfg.Render.OutDir, 0o755); err != nil {
 		return result, fmt.Errorf("create output directory: %w", err)

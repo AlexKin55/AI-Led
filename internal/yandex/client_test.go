@@ -121,7 +121,7 @@ func TestClientAgainstMockAPI(t *testing.T) {
 		t.Fatal("empty completion")
 	}
 
-	icon, err := client.GenerateIcon(ctx, "кофе")
+	icon, err := client.GenerateImage(ctx, "кофе", "1024x1024")
 	if err != nil {
 		t.Fatal(err)
 	}

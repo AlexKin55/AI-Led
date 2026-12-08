@@ -10,9 +10,11 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"ledgen/internal/config"
 )
@@ -21,6 +23,9 @@ import (
 type Client struct {
 	FolderID string
 	APIKey   string
+
+	// Logger receives detailed HTTP diagnostics. It may be nil.
+	Logger *log.Logger
 
 	HTTP           *http.Client
 	STTEndpoint    string
@@ -32,6 +37,13 @@ type Client struct {
 	ArtEndpoint    string
 	ArtModel       string
 	ArtSize        string
+}
+
+// logf writes a diagnostic line when a logger is configured.
+func (c *Client) logf(format string, args ...any) {
+	if c.Logger != nil {
+		c.Logger.Printf(format, args...)
+	}
 }
 
 // New creates a client from the JSON configuration.
@@ -89,6 +101,7 @@ func (c *Client) Recognize(ctx context.Context, audio []byte, lang string) (stri
 
 // Complete asks YandexGPT for the structured banner JSON.
 func (c *Client) Complete(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	c.logf("YandexGPT: model=%s temperature=%v maxTokens=%s", c.GPTModel, c.GPTTemperature, c.GPTMaxTokens)
 	payload := completionRequest{
 		ModelURI: c.GPTModel,
 		CompletionOptions: completionOptions{
@@ -130,12 +143,6 @@ func (c *Client) Complete(ctx context.Context, systemPrompt, userPrompt string) 
 // MaxArtPromptRunes is the documented limit of the Alice AI ART Images API.
 const MaxArtPromptRunes = 500
 
-// GenerateIcon asks Alice AI ART for a square icon through the
-// OpenAI-compatible Images API.
-func (c *Client) GenerateIcon(ctx context.Context, prompt string) (image.Image, error) {
-	return c.GenerateImage(ctx, prompt, c.ArtSize)
-}
-
 // GenerateImage asks Alice AI ART for an image of the requested size. An empty
 // size falls back to yandex.art.size from the config.
 func (c *Client) GenerateImage(ctx context.Context, prompt, size string) (image.Image, error) {
@@ -145,6 +152,7 @@ func (c *Client) GenerateImage(ctx context.Context, prompt, size string) (image.
 	if strings.TrimSpace(size) == "" {
 		size = c.ArtSize
 	}
+	c.logf("Alice AI ART: model=%s size=%s, промпт %d символов", c.ArtModel, size, len([]rune(prompt)))
 	payload := imageRequest{
 		Model:  c.ArtModel,
 		Prompt: prompt,
@@ -192,17 +200,24 @@ func (c *Client) request(ctx context.Context, method, endpoint string, body io.R
 		req.Header.Set(name, value)
 	}
 
+	c.logf("HTTP → %s %s", method, endpoint)
+	started := time.Now()
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		c.logf("HTTP ✗ %s %s: %v", method, endpoint, err)
 		return nil, fmt.Errorf("%s %s: %w", method, endpoint, err)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
+		c.logf("HTTP ✗ %s %s: чтение ответа: %v", method, endpoint, err)
 		return nil, fmt.Errorf("read response: %w", err)
 	}
+	c.logf("HTTP ← %s %s: статус %d за %s (%d Б)", method, endpoint, resp.StatusCode,
+		time.Since(started).Round(time.Millisecond), len(data))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.logf("HTTP тело ошибки: %s", truncate(data, 900))
 		return nil, fmt.Errorf("%s %s: HTTP %d: %s", method, endpoint, resp.StatusCode, truncate(data, 900))
 	}
 	return data, nil

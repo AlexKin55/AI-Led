@@ -6,8 +6,8 @@ import (
 	stddraw "image/draw"
 )
 
-// Scene keeps the static icon and the neon text on separate layers. The video
-// exporter can then pulse only the neon, leaving the generated icon steady.
+// Scene keeps the icon and the neon text on separate layers. The video exporter
+// composites them and pulses the brightness of the whole picture together.
 type Scene struct {
 	Width          int
 	Height         int
@@ -29,7 +29,31 @@ func (r *Renderer) Build(spec Spec, icon image.Image) (*Scene, error) {
 	y0 := (height - iconSize) / 2
 	stddraw.Draw(base, image.Rect(0, y0, iconSize, y0+iconSize), iconCell, image.Point{}, stddraw.Src)
 
-	neon, err := r.renderText(spec)
+	neon, err := r.renderText(spec, iconSize, width-iconSize)
+	if err != nil {
+		return nil, err
+	}
+	return &Scene{
+		Width:          width,
+		Height:         height,
+		Base:           base,
+		Neon:           neon,
+		finalThreshold: r.settings.Text.FinalBlackThreshold,
+	}, nil
+}
+
+// BuildOverlay composes a full-panel generated image (for example an
+// advertising scene produced by Alice AI ART) with the neon headline and
+// subline drawn on top with the built-in font. Both layers are pulsed together
+// in the video, so the whole picture breathes.
+func (r *Renderer) BuildOverlay(spec Spec, background image.Image) (*Scene, error) {
+	if background == nil {
+		return nil, fmt.Errorf("background image is nil")
+	}
+
+	width, height := r.settings.Width, r.settings.Height
+	base := PostProcessFull(background, width, height, r.settings.Icon)
+	neon, err := r.renderText(spec, 0, width)
 	if err != nil {
 		return nil, err
 	}
@@ -68,17 +92,19 @@ func (r *Renderer) BuildFull(src image.Image) (*Scene, error) {
 	}, nil
 }
 
-// Frame composites the two layers at the requested neon brightness. A final
-// threshold keeps every non-emitting pixel at exactly RGB(0,0,0).
+// Frame composites the two layers and scales the brightness of the whole
+// picture by the requested pulse, so the entire frame (icon/scene and text)
+// breathes together. A final threshold keeps every non-emitting pixel at
+// exactly RGB(0,0,0).
 func (s *Scene) Frame(pulse float64) *image.RGBA {
 	if pulse < 0 {
 		pulse = 0
 	}
 	out := NewCanvas(s.Width, s.Height)
 	for i := 0; i < len(out.Pix); i += 4 {
-		r8 := clamp8(float64(s.Base.Pix[i]) + float64(s.Neon.Pix[i])*pulse)
-		g8 := clamp8(float64(s.Base.Pix[i+1]) + float64(s.Neon.Pix[i+1])*pulse)
-		b8 := clamp8(float64(s.Base.Pix[i+2]) + float64(s.Neon.Pix[i+2])*pulse)
+		r8 := clamp8((float64(s.Base.Pix[i]) + float64(s.Neon.Pix[i])) * pulse)
+		g8 := clamp8((float64(s.Base.Pix[i+1]) + float64(s.Neon.Pix[i+1])) * pulse)
+		b8 := clamp8((float64(s.Base.Pix[i+2]) + float64(s.Neon.Pix[i+2])) * pulse)
 		if maxChannel(r8, g8, b8) < s.finalThreshold {
 			r8, g8, b8 = 0, 0, 0
 		}

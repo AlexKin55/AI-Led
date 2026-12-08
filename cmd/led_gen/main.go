@@ -4,9 +4,12 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,18 +47,29 @@ func run() error {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
 
+	logger, closeLog, err := setupLogger(cfg.LogFile)
+	if err != nil {
+		return err
+	}
+	defer closeLog()
+	logger.Printf("led_gen: запуск, конфиг %s", configPath)
+	logger.Printf("led_gen: режим offline=%t, text.mode=%s, размер %dx%d, out_dir=%s",
+		cfg.Offline, cfg.Render.Text.Mode, cfg.Render.Width, cfg.Render.Height, cfg.Render.OutDir)
+
 	fontData := assets.MontserratExtraBold
 	if cfg.Render.FontPath != "" {
 		fontData, err = os.ReadFile(cfg.Render.FontPath)
 		if err != nil {
 			return fmt.Errorf("read font: %w", err)
 		}
+		logger.Printf("led_gen: шрифт загружен из %s (%d Б)", cfg.Render.FontPath, len(fontData))
+	} else {
+		logger.Printf("led_gen: используется встроенный шрифт (%d Б)", len(fontData))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	logger := log.New(os.Stderr, "", log.Ltime)
 	started := time.Now()
 	result, runErr := pipeline.Run(ctx, pipeline.Options{
 		Config:   cfg,
@@ -94,6 +108,26 @@ func printResult(result pipeline.Result) {
 	if result.VideoPath != "" {
 		fmt.Printf("  video:     %s\n", result.VideoPath)
 	}
+}
+
+// setupLogger returns a logger that writes to the configured log file (and to
+// stderr so the operator still sees progress). When log_file is empty the log
+// goes to stderr only. The returned close function flushes and closes the file.
+func setupLogger(path string) (*log.Logger, func(), error) {
+	if strings.TrimSpace(path) == "" {
+		return log.New(os.Stderr, "", log.LstdFlags), func() {}, nil
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, nil, fmt.Errorf("create log directory %s: %w", dir, err)
+		}
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open log file %s: %w", path, err)
+	}
+	logger := log.New(io.MultiWriter(os.Stderr, file), "", log.LstdFlags|log.Lmicroseconds)
+	return logger, func() { _ = file.Close() }, nil
 }
 
 func usage() {

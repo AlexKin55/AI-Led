@@ -36,11 +36,13 @@ type textBlock struct {
 	height     int
 }
 
-func (r *Renderer) renderText(spec Spec) (*image.RGBA, error) {
+// renderText draws the neon headline/subline inside the horizontal pane that
+// starts at paneX and is paneW pixels wide. The icon layout uses the right-hand
+// pane next to the icon; the overlay layout passes the whole panel width so the
+// text is centered across a full-bleed background image.
+func (r *Renderer) renderText(spec Spec, paneX, paneW int) (*image.RGBA, error) {
 	t := r.settings.Text
 	width, height := r.settings.Width, r.settings.Height
-	paneX := r.settings.IconSize()
-	paneW := width - paneX
 	if paneW < t.MinPaneWidth {
 		return nil, fmt.Errorf("text pane is too narrow: %d px", paneW)
 	}

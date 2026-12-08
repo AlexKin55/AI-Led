@@ -2,11 +2,12 @@
   "text_file": "input/text.txt",
   "audio": "",
   "offline": false,
+  "log_file": "output/led_gen.log",
 
   "yandex": {
     "folder_id": "b1gq4vq5854be93qvm16",
-    "api_key": "",
-    "http_timeout": "60s",
+    "api_key": "REPLACE_WITH_YANDEX_API_KEY",
+    "http_timeout": "120s",
     "stt": {
       "endpoint": "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize",
       "language": "ru-RU"
@@ -18,13 +19,9 @@
       "max_tokens": "1000"
     },
     "art": {
-      "endpoint": "https://llm.api.cloud.yandex.net/foundationModels/v1/imageGenerationAsync",
-      "model": "art://{folder_id}/yandex-art/latest",
-      "operation_endpoint": "https://operation.api.cloud.yandex.net/operations/{operation_id}",
-      "aspect_width": 1,
-      "aspect_height": 1,
-      "poll_interval": "1.5s",
-      "timeout": "30s"
+      "endpoint": "https://ai.api.cloud.yandex.net/v1/images/generations",
+      "model": "art://{folder_id}/aliceai-image-art-3.0",
+      "size": "1024x1024"
     }
   },
 
@@ -39,7 +36,7 @@
     "grid_rgb": [34, 38, 42],
     "border_rgb": [70, 74, 80],
     "default_accent": "#00FFFF",
-    "default_art_prompt": "неоновая иконка для LED-вывески, яркий светящийся контур, чистый чёрный фон, без текста",
+    "default_art_prompt": "иконка для LED-вывески, яркий контур, чёрный фон, без текста",
     "min_accent_brightness": 80,
     "icon": {
       "black_threshold": 40,
@@ -48,6 +45,7 @@
       "cell_ratio": 1.0
     },
     "text": {
+      "mode": "art",
       "subline_color": "#FFFFFF",
       "min_pane_width": 24,
       "padding_ratio": 0.0416666667,
@@ -94,12 +92,32 @@
     }
   },
 
+  "bot": {
+    "enabled": true,
+    "token": "REPLACE_WITH_MAX_BOT_TOKEN",
+    "allowed_users": [],
+    "draft_dir": "output/drafts",
+    "publish_dir": "output"
+  },
+
+  "player": {
+    "enabled": true,
+    "file": "output/banner.mp4",
+    "mpv_path": "ffplay",
+    "window_width": 0,
+    "window_height": 0,
+    "fullscreen": false,
+    "no_border": false,
+    "multiplier": 4,
+    "extra_args": []
+  },
+
   "video": {
     "enabled": true,
     "filename": "banner.mp4",
     "fps": 25,
     "duration": "5s",
-    "pulse_min": 0.85,
+    "pulse_min": 0.7,
     "pulse_max": 1.0,
     "ffmpeg_path": "ffmpeg",
     "input_pixel_format": "rgba",
@@ -111,9 +129,20 @@
   },
 
   "prompts": {
-    "system": "Ты — арт-директор неоновой LED-вывески кафе 256×128. Отвечай строго одним JSON-объектом без пояснений и markdown. Поля: headline — 1–3 слова заглавными буквами на русском; subline — короткая цена или выгода заглавными буквами, можно пустую строку; accent_hex — яркий неоновый цвет в формате #RRGGBB; art_prompt — короткое описание неоновой иконки на русском языке, которая подходит для вывески кафе, строго на чёрном фоне, без текста и букв в изображении.",
-    "user_template": "Преврати текст в неоновый баннер: {text}",
-    "art_prefix": "Ты дизайнер вывесок в кафе, рисуй вывески строго по техзаданию клиента.",
-    "art_template": "{art_prefix} {art_prompt} Техзадание клиента: {text}"
+    "system": "Ты — креативныйЮ веселый арт-директор LED-вывески для экрана {screen}. Отвечай строго одним JSON-объектом без пояснений и markdown. Поля: headline — 1–3 слова заглавными буквами на русском; subline — короткая цена или выгода заглавными буквами, можно пустую строку; accent_hex — яркий цвет #RRGGBB; art_prompt — короткое описание предмета и фона на русском, строго без букв и надписей в изображении.",
+    "user_template": "Преврати текст в баннер для экрана {screen}: {text}",
+    "art_prefix": "Креативный дизайнер LED-вывесок.",
+    "art_template": "{art_prefix} {style} Нарисуй на чёрном фоне рекламную сцену без текста и букв: {art_prompt}. Формат: {aspect}, {orientation} экран. Задача клиента: {text}",
+    "art_text_template": "{art_prefix} {style} Нарисуй на чёрном фоне рекламную сцену без текста и букв: {art_prompt}. Добавь ровно одну надпись «{headline}». {subline_hint} Не добавляй никаких других слов и букв. Формат: {aspect}, {orientation} экран.",
+    "default_style": "neon",
+    "styles": [
+      { "id": "typography", "title": "Типографика", "prompt": "Крупная жирная типографика, минимум графики, максимум контраста." },
+      { "id": "silhouette", "title": "Силуэты", "prompt": "Крупный однотонный силуэт предмета без деталей, высокий контраст." },
+      { "id": "pixel", "title": "Пиксель-арт", "prompt": "Пиксель-арт: крупные блоки без сглаживания, ограниченная палитра." },
+      { "id": "neon", "title": "Неон", "prompt": "Неоновая вывеска: светящиеся линии, насыщенные цвета, чёрный фон." },
+      { "id": "duotone", "title": "Дуотон", "prompt": "Дуотон: только два насыщенных цвета на чёрном фоне." },
+      { "id": "bauhaus", "title": "Баухаус", "prompt": "Баухаус: крупные простые геометрические фигуры, минимум деталей." }
+    ]
   }
 }
+

@@ -60,11 +60,57 @@ type Config struct {
 	TextFile string `json:"text_file"`
 	Audio    string `json:"audio"`
 	Offline  bool   `json:"offline"`
+	LogFile  string `json:"log_file"`
 
 	Yandex  Yandex  `json:"yandex"`
 	Render  Render  `json:"render"`
 	Video   Video   `json:"video"`
 	Prompts Prompts `json:"prompts"`
+	Bot     Bot     `json:"bot"`
+	Player  Player  `json:"player"`
+}
+
+// Player holds the LED sign player settings used by the led_player command.
+type Player struct {
+	// Enabled gates player validation; led_player itself only needs a file and
+	// an mpv binary.
+	Enabled bool `json:"enabled"`
+	// Backend selects the player binary: "mpv" (default), "ffplay", or "auto"
+	// to infer it from the executable name.
+	Backend string `json:"backend"`
+	// File is the banner video (or image) that is looped in a desktop window.
+	File string `json:"file"`
+	// MPVPath is the player executable (mpv or ffplay).
+	MPVPath string `json:"mpv_path"`
+	// WindowWidth and WindowHeight size the window; 0 uses the native size.
+	WindowWidth  int `json:"window_width"`
+	WindowHeight int `json:"window_height"`
+	// Fullscreen opens the window fullscreen.
+	Fullscreen bool `json:"fullscreen"`
+	// NoBorder removes the window decorations. A borderless window cannot be
+	// moved or resized by the desktop compositor, so it is off by default.
+	NoBorder bool `json:"no_border"`
+	// Multiplier enlarges the played picture, for example 2 shows the banner at
+	// double size. Zero or a negative value means native size (1x).
+	Multiplier float64 `json:"multiplier"`
+	// ExtraArgs are appended to the mpv command line.
+	ExtraArgs []string `json:"extra_args"`
+}
+
+// Bot holds the MAX messenger bot settings used by the led_bot command.
+type Bot struct {
+	// Enabled gates bot validation; led_bot itself only needs a non-empty token.
+	Enabled bool `json:"enabled"`
+	// Token is the MAX bot access token. It is passed to the API as-is.
+	Token string `json:"token"`
+	// AllowedUsers is an optional whitelist of MAX user IDs. Empty means anyone
+	// who can reach the bot may use it.
+	AllowedUsers []int64 `json:"allowed_users"`
+	// DraftDir receives per-request drafts before the client confirms them.
+	DraftDir string `json:"draft_dir"`
+	// PublishDir is the live directory the LED player reads from. Confirming a
+	// draft copies its files here.
+	PublishDir string `json:"publish_dir"`
 }
 
 type Yandex struct {
@@ -195,12 +241,22 @@ type Video struct {
 	MoveFlags        string   `json:"move_flags"`
 }
 
+// Style is a named art direction. The bot can switch it at runtime and the
+// chosen prompt fragment is injected into the art templates via {style}.
+type Style struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+}
+
 type Prompts struct {
-	System          string `json:"system"`
-	UserTemplate    string `json:"user_template"`
-	ArtPrefix       string `json:"art_prefix"`
-	ArtTemplate     string `json:"art_template"`
-	ArtTextTemplate string `json:"art_text_template"`
+	System          string  `json:"system"`
+	UserTemplate    string  `json:"user_template"`
+	ArtPrefix       string  `json:"art_prefix"`
+	ArtTemplate     string  `json:"art_template"`
+	ArtTextTemplate string  `json:"art_text_template"`
+	DefaultStyle    string  `json:"default_style"`
+	Styles          []Style `json:"styles"`
 }
 
 // TextModeFont draws the headline and subline with the built-in font.
@@ -218,6 +274,7 @@ type PromptVars struct {
 	Headline    string
 	Subline     string
 	SublineHint string
+	Style       string
 	Width       int
 	Height      int
 	Aspect      string
@@ -286,6 +343,34 @@ func (p Prompts) ArtTextRequest(artPrompt, text, headline, subline string, v Pro
 	return v.render(p, p.ArtTextTemplate)
 }
 
+// EffectiveStyle resolves a style id to a configured style. An empty or unknown
+// id falls back to DefaultStyle and then to the first configured style.
+func (p Prompts) EffectiveStyle(id string) Style {
+	if s, ok := p.styleByID(id); ok {
+		return s
+	}
+	if s, ok := p.styleByID(p.DefaultStyle); ok {
+		return s
+	}
+	if len(p.Styles) > 0 {
+		return p.Styles[0]
+	}
+	return Style{}
+}
+
+func (p Prompts) styleByID(id string) (Style, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Style{}, false
+	}
+	for _, s := range p.Styles {
+		if strings.EqualFold(strings.TrimSpace(s.ID), id) {
+			return s, true
+		}
+	}
+	return Style{}, false
+}
+
 func (v PromptVars) render(p Prompts, template string) string {
 	replacer := strings.NewReplacer(
 		"{art_prefix}", strings.TrimSpace(p.ArtPrefix),
@@ -294,6 +379,7 @@ func (v PromptVars) render(p Prompts, template string) string {
 		"{headline}", strings.TrimSpace(v.Headline),
 		"{subline}", strings.TrimSpace(v.Subline),
 		"{subline_hint}", strings.TrimSpace(v.SublineHint),
+		"{style}", strings.TrimSpace(v.Style),
 		"{width}", strconv.Itoa(v.Width),
 		"{height}", strconv.Itoa(v.Height),
 		"{aspect}", v.Aspect,
@@ -482,6 +568,8 @@ func (c Config) Validate() error {
 				return fmt.Errorf("prompts.art_text_template must contain {art_prompt}")
 			case !strings.Contains(tmpl, "{headline}"):
 				return fmt.Errorf("prompts.art_text_template must contain {headline}")
+			case !strings.Contains(tmpl, "{style}"):
+				return fmt.Errorf("prompts.art_text_template must contain {style}")
 			case !strings.Contains(tmpl, "{subline}") && !strings.Contains(tmpl, "{subline_hint}"):
 				return fmt.Errorf("prompts.art_text_template must contain {subline} or {subline_hint}")
 			}
@@ -506,6 +594,11 @@ func (c Config) Validate() error {
 		return fmt.Errorf("prompts.art_template must contain {art_prompt}")
 	case !strings.Contains(c.Prompts.ArtTemplate, "{text}"):
 		return fmt.Errorf("prompts.art_template must contain {text}")
+	case !strings.Contains(c.Prompts.ArtTemplate, "{style}"):
+		return fmt.Errorf("prompts.art_template must contain {style}")
+	}
+	if err := validateStyles(c.Prompts); err != nil {
+		return err
 	}
 
 	if !c.Offline {
@@ -525,6 +618,30 @@ func (c Config) Validate() error {
 			return fmt.Errorf("yandex.gpt.temperature must be non-negative")
 		case y.ART.Endpoint == "" || y.ART.Model == "" || y.ART.Size == "":
 			return fmt.Errorf("yandex.art endpoint/model/size must not be empty")
+		}
+	}
+
+	if c.Bot.Enabled {
+		switch {
+		case strings.TrimSpace(c.Bot.Token) == "":
+			return fmt.Errorf("bot.token is required when bot.enabled is true")
+		case strings.TrimSpace(c.Bot.DraftDir) == "":
+			return fmt.Errorf("bot.draft_dir must not be empty")
+		case strings.TrimSpace(c.Bot.PublishDir) == "":
+			return fmt.Errorf("bot.publish_dir must not be empty")
+		}
+	}
+
+	if c.Player.Enabled {
+		switch {
+		case strings.TrimSpace(c.Player.File) == "":
+			return fmt.Errorf("player.file must not be empty")
+		case strings.TrimSpace(c.Player.MPVPath) == "":
+			return fmt.Errorf("player.mpv_path must not be empty")
+		case c.Player.WindowWidth < 0 || c.Player.WindowHeight < 0:
+			return fmt.Errorf("player window size must be non-negative")
+		case c.Player.Multiplier < 0:
+			return fmt.Errorf("player.multiplier must be non-negative")
 		}
 	}
 	return nil
@@ -566,6 +683,31 @@ func validateOffline(o Offline) error {
 	}
 	if i.GlowWeight < 0 || i.HotCore < 0 || i.HotCore > 1 || i.MinVisible < 0 {
 		return fmt.Errorf("render.offline.icon glow/hot_core/min_visible values are invalid")
+	}
+	return nil
+}
+
+func validateStyles(p Prompts) error {
+	if len(p.Styles) == 0 {
+		return fmt.Errorf("prompts.styles must not be empty")
+	}
+	seen := make(map[string]bool, len(p.Styles))
+	for _, s := range p.Styles {
+		id := strings.TrimSpace(s.ID)
+		switch {
+		case id == "":
+			return fmt.Errorf("prompts.styles[].id must not be empty")
+		case strings.TrimSpace(s.Title) == "":
+			return fmt.Errorf("prompts.styles %q: title must not be empty", id)
+		case strings.TrimSpace(s.Prompt) == "":
+			return fmt.Errorf("prompts.styles %q: prompt must not be empty", id)
+		case seen[strings.ToLower(id)]:
+			return fmt.Errorf("prompts.styles contains duplicate id %q", id)
+		}
+		seen[strings.ToLower(id)] = true
+	}
+	if d := strings.TrimSpace(p.DefaultStyle); d != "" && !seen[strings.ToLower(d)] {
+		return fmt.Errorf("prompts.default_style %q is not one of the configured styles", d)
 	}
 	return nil
 }

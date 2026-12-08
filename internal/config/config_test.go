@@ -187,6 +187,54 @@ func TestArtTemplatePlaceholdersRequired(t *testing.T) {
 	}
 }
 
+func TestEffectiveStyle(t *testing.T) {
+	cfg := loadShippedConfig(t)
+	if s := cfg.Prompts.EffectiveStyle("neon"); s.ID != "neon" {
+		t.Fatalf("neon: %+v", s)
+	}
+	if s := cfg.Prompts.EffectiveStyle(""); s.ID != cfg.Prompts.DefaultStyle {
+		t.Fatalf("default fallback: got %q, want %q", s.ID, cfg.Prompts.DefaultStyle)
+	}
+	if s := cfg.Prompts.EffectiveStyle("unknown"); s.ID != cfg.Prompts.DefaultStyle {
+		t.Fatalf("unknown fallback: got %q, want %q", s.ID, cfg.Prompts.DefaultStyle)
+	}
+}
+
+func TestStylesValidation(t *testing.T) {
+	cfg := loadShippedConfig(t)
+	cfg.Prompts.Styles = nil
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("empty styles were accepted")
+	}
+
+	cfg = loadShippedConfig(t)
+	cfg.Prompts.DefaultStyle = "nope"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("unknown default_style was accepted")
+	}
+}
+
+func TestArtPromptFitsLimit(t *testing.T) {
+	const limit = 500
+	cfg := loadShippedConfig(t)
+	style := cfg.Prompts.EffectiveStyle("neon").Prompt
+	artPrompt := strings.Repeat("я", 100)
+	text := strings.Repeat("x", 60)
+
+	v := NewPromptVars(256, 128)
+	v.Style = style
+	if got := cfg.Prompts.ArtRequest(artPrompt, text, v); len([]rune(got)) > limit {
+		t.Fatalf("font-mode art prompt is %d runes (> %d): %q", len([]rune(got)), limit, got)
+	}
+
+	v2 := NewPromptVars(256, 128)
+	v2.Style = style
+	got := cfg.Prompts.ArtTextRequest(artPrompt, text, "ЗАГОЛОВОК", "ЦЕНА", v2)
+	if len([]rune(got)) > limit {
+		t.Fatalf("art-mode prompt is %d runes (> %d): %q", len([]rune(got)), limit, got)
+	}
+}
+
 func TestArtModeAllowsVerticalScreen(t *testing.T) {
 	cfg := loadShippedConfig(t)
 	cfg.Render.Width, cfg.Render.Height = 128, 256

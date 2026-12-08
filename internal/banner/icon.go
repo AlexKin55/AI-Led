@@ -8,6 +8,23 @@ import (
 	xdraw "golang.org/x/image/draw"
 )
 
+// cleanNeon clamps near-black pixels to RGB(0,0,0), scales the remaining neon
+// by the configured contrast and forces alpha to opaque. Art generators return
+// JPEGs without alpha, so forcing alpha is defensive.
+func cleanNeon(img *image.RGBA, settings IconSettings) {
+	for i := 0; i < len(img.Pix); i += 4 {
+		r, g, blue := img.Pix[i], img.Pix[i+1], img.Pix[i+2]
+		if maxChannel(r, g, blue) < settings.BlackThreshold {
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = 0, 0, 0
+		} else {
+			img.Pix[i] = clamp8(float64(r) * settings.Contrast)
+			img.Pix[i+1] = clamp8(float64(g) * settings.Contrast)
+			img.Pix[i+2] = clamp8(float64(blue) * settings.Contrast)
+		}
+		img.Pix[i+3] = 255
+	}
+}
+
 // PostProcessIcon prepares a generated image for a transparent LED matrix:
 //  1. pixels below icon.black_threshold become exactly RGB(0,0,0);
 //  2. the remaining neon is multiplied by icon.contrast;
@@ -21,18 +38,7 @@ func PostProcessIcon(src image.Image, size int, settings IconSettings) *image.RG
 	tmp := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	stddraw.Draw(tmp, tmp.Bounds(), src, b.Min, stddraw.Src)
 
-	for i := 0; i < len(tmp.Pix); i += 4 {
-		r, g, blue := tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2]
-		if maxChannel(r, g, blue) < settings.BlackThreshold {
-			tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2] = 0, 0, 0
-		} else {
-			tmp.Pix[i] = clamp8(float64(r) * settings.Contrast)
-			tmp.Pix[i+1] = clamp8(float64(g) * settings.Contrast)
-			tmp.Pix[i+2] = clamp8(float64(blue) * settings.Contrast)
-		}
-		// Art generators return JPEGs without alpha, but be defensive.
-		tmp.Pix[i+3] = 255
-	}
+	cleanNeon(tmp, settings)
 
 	dst := NewCanvas(size, size)
 	rect := fitRect(size, size, tmp.Bounds().Dx(), tmp.Bounds().Dy())
@@ -52,17 +58,7 @@ func PostProcessFull(src image.Image, width, height int, settings IconSettings) 
 	tmp := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
 	stddraw.Draw(tmp, tmp.Bounds(), src, b.Min, stddraw.Src)
 
-	for i := 0; i < len(tmp.Pix); i += 4 {
-		r, g, blue := tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2]
-		if maxChannel(r, g, blue) < settings.BlackThreshold {
-			tmp.Pix[i], tmp.Pix[i+1], tmp.Pix[i+2] = 0, 0, 0
-		} else {
-			tmp.Pix[i] = clamp8(float64(r) * settings.Contrast)
-			tmp.Pix[i+1] = clamp8(float64(g) * settings.Contrast)
-			tmp.Pix[i+2] = clamp8(float64(blue) * settings.Contrast)
-		}
-		tmp.Pix[i+3] = 255
-	}
+	cleanNeon(tmp, settings)
 
 	dst := NewCanvas(width, height)
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), tmp, tmp.Bounds(), xdraw.Src, nil)

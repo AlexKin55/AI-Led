@@ -29,11 +29,17 @@ func TestShippedConfigIsValid(t *testing.T) {
 func TestTextFileHasPriorityOverAudio(t *testing.T) {
 	cfg := loadTestConfig(t)
 	cfg.Offline = true
-	cfg.TextFile = filepath.Join("..", "..", "input", "text.txt")
-	// The file does not exist: if the pipeline tries to use audio, the run fails.
-	cfg.Audio = filepath.Join(t.TempDir(), "missing-audio.ogg")
+	dir := t.TempDir()
+	// Use a dedicated text file so the test does not depend on input/text.txt.
+	textPath := filepath.Join(dir, "offer.txt")
+	if err := os.WriteFile(textPath, []byte("кофе и круассан за 350 рублей"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.TextFile = textPath
+	// The audio file does not exist: if the pipeline tries to use it, the run fails.
+	cfg.Audio = filepath.Join(dir, "missing-audio.ogg")
 	cfg.Video.Enabled = false
-	cfg.Render.OutDir = t.TempDir()
+	cfg.Render.OutDir = dir
 
 	result, err := Run(context.Background(), Options{
 		Config:   cfg,
